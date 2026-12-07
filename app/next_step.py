@@ -58,6 +58,15 @@ class LinkCatalog:
     def __len__(self) -> int:
         return len(self.records)
 
+    def kind_of(self, url: str) -> str | None:
+        """Kind of the catalog link a next step points to (its URL carries the chatbot UTM)."""
+
+        for record in self.records:
+            if with_utm(record["url"]) == url or record["url"] == url:
+                return record["kind"]
+
+        return None
+
     def shortlist(
         self,
         question_vector: np.ndarray,
@@ -132,7 +141,9 @@ Then write, fitted to this visitor's question and the answer they just read:
   a general "how do we comply" question -> "Do you want a free DPDP compliance assessment?"
 - button: the button text (2 to 4 words) for that same action, e.g. "Set up cookie consent",
   "Start free assessment", "Create free account", "Book a demo".
-Do not mention prices or promises that are not in the option."""
+Do not mention prices or promises that are not in the option.
+You may see the source excerpts the answer is written from instead of the answer itself: judge
+what the visitor just learned from those excerpts in the same way."""
 
 
 class NextStepChoice(BaseModel):
@@ -141,12 +152,12 @@ class NextStepChoice(BaseModel):
     button: str = Field(description="Button text, 2 to 4 words; empty when option is 0")
 
 
-def pick_message(question: str, answer: str, candidates: list[dict]) -> str:
+def pick_message(question: str, answer: str, candidates: list[dict], answer_label: str = "Assistant answer") -> str:
     options = "\n".join(
         f"{number}. [{candidate['kind']}] {candidate['label']} ({candidate['url']}): {candidate['text'][:300]}"
         for number, candidate in enumerate(candidates, start=1)
     )
-    return f"Visitor question:\n{question}\n\nAssistant answer:\n{answer[:2000]}\n\nOptions:\n{options}"
+    return f"Visitor question:\n{question}\n\n{answer_label}:\n{answer[:2000]}\n\nOptions:\n{options}"
 
 
 # The website's own sign-up links carry these consent defaults; the app expects them.
@@ -164,17 +175,25 @@ def with_utm(url: str) -> str:
     return f"{url}{'&' if '?' in url else '?'}{'&'.join(params)}"
 
 
-def choose_next_step(question: str, answer: str, candidates: list[dict], llms) -> dict | None:
+def choose_next_step(
+    question: str,
+    answer: str,
+    candidates: list[dict],
+    llms,
+    answer_label: str = "Assistant answer",
+) -> dict | None:
     """
     {"question", "label", "url"} for the option the LLM picks, or None.
     `llms` are (name, model) pairs (see llm.load_llms); the first that
     answers wins. Any failure means no next step, never an error.
+    `answer` may be the source excerpts instead of the answer (picked
+    while the answer streams); `answer_label` then says so.
     """
 
     if not candidates:
         return None
 
-    messages = [("system", PICK_PROMPT), ("human", pick_message(question, answer, candidates))]
+    messages = [("system", PICK_PROMPT), ("human", pick_message(question, answer, candidates, answer_label))]
 
     for name, llm in llms:
         try:

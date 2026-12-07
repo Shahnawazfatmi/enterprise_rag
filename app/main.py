@@ -188,6 +188,10 @@ def ask_question_stream(payload: QuestionRequest, request: Request):
 
         done = None
 
+        # The next step is picked while the answer streams, so it is
+        # usually ready by "done" instead of a second LLM call after it.
+        next_step = rag.start_next_step(prepared)
+
         try:
             for event, data in rag.stream_answer(prepared):
                 if event == "done":
@@ -201,10 +205,13 @@ def ask_question_stream(payload: QuestionRequest, request: Request):
             logger.exception("Unexpected error while streaming")
             yield sse("error", {"status": 500, "detail": "Something went wrong. Please try again."})
 
+        finally:
+            # No answer (error, or the visitor left): skip the pick if it has not started.
+            if done is None and next_step is not None:
+                next_step.cancel()
+
         if done:
-            step = rag.suggest_next_step(
-                prepared["question"], done["answer"], done["sources"], prepared["query_vector"], prepared["hits"],
-            )
+            step = rag.finish_next_step(next_step, done)
             if step:
                 yield sse("next_step", step)
 

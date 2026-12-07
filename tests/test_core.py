@@ -460,5 +460,109 @@ class NextStepTests(unittest.TestCase):
         self.assertIsNone(choose_next_step("q", "a", candidates, [("ok", llm(NextStepChoice(option=5, question="x", button="y")))]))
 
 
+class ParallelNextStepTests(unittest.TestCase):
+    """The next step is picked while the answer streams, then checked against the finished answer."""
+
+    def setUp(self):
+        from concurrent.futures import Future
+        from app.next_step import LinkCatalog
+        from app.rag import ConsivaRAG
+
+        records = [
+            {"url": "https://consiva.ai/blog/x", "kind": "blog", "label": "Guide", "text": "guide"},
+            {"url": "https://consiva.ai/contact", "kind": "action", "label": "Contact", "text": "demo"},
+        ]
+        self.rag = ConsivaRAG.__new__(ConsivaRAG)  # no model, no LLM
+        self.rag._links = LinkCatalog(records, np.eye(2, dtype=np.float32))
+
+        def ready(step):
+            future = Future()
+            future.set_result(step)
+            return future
+
+        self.ready = ready
+
+    def finish(self, url, cited):
+        step = {"question": "q?", "label": "Open", "url": url}
+        return self.rag.finish_next_step(self.ready(step), {"sources": [{"url": u} for u in cited]})
+
+    def test_cited_page_is_not_offered_again(self):
+        self.assertIsNone(self.finish("https://consiva.ai/blog/x?utm_source=chatbot", ["https://consiva.ai/blog/x/"]))
+
+    def test_uncited_page_is_offered(self):
+        self.assertIsNotNone(self.finish("https://consiva.ai/blog/x?utm_source=chatbot", ["https://consiva.ai/pricing"]))
+
+    def test_cited_action_link_is_still_offered(self):
+        self.assertIsNotNone(self.finish("https://consiva.ai/contact?utm_source=chatbot", ["https://consiva.ai/contact"]))
+
+    def test_failed_or_missing_pick_means_no_card(self):
+        from concurrent.futures import Future
+
+        failed = Future()
+        failed.set_exception(RuntimeError("timeout"))
+        self.assertIsNone(self.rag.finish_next_step(failed, {"sources": []}))
+        self.assertIsNone(self.rag.finish_next_step(None, {"sources": []}))
+
+    def test_pick_message_labels_excerpts(self):
+        from app.next_step import pick_message
+
+        candidates = [{"url": "u", "kind": "blog", "label": "L", "text": "t"}]
+        self.assertIn("Assistant answer:\nA", pick_message("Q", "A", candidates))
+        self.assertIn("Source excerpts:\nS", pick_message("Q", "S", candidates, "Source excerpts"))
+
+
+class OfflineModelCacheTests(unittest.TestCase):
+    """The embedding model loads with no Hugging Face network calls once it is cached."""
+
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def fake_cache(root: Path, model: str = "BAAI/bge-m3", with_snapshot: bool = True) -> Path:
+        repo = root / f"models--{model.replace('/', '--')}"
+        (repo / "refs").mkdir(parents=True)
+        (repo / "refs" / "main").write_text("abc123", encoding="utf-8")
+        if with_snapshot:
+            (repo / "snapshots" / "abc123").mkdir(parents=True)
+            (repo / "snapshots" / "abc123" / "config.json").write_text("{}", encoding="utf-8")
+        return root
+
+    def test_is_model_cached_reads_the_cache_folder(self):
+        from config import is_model_cached
+
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertFalse(is_model_cached("BAAI/bge-m3", Path(folder)))
+            self.fake_cache(Path(folder), with_snapshot=False)
+            self.assertFalse(is_model_cached("BAAI/bge-m3", Path(folder)))
+
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertTrue(is_model_cached("BAAI/bge-m3", self.fake_cache(Path(folder))))
+
+    def offline_constant_after_import(self, cache: Path) -> str:
+        """Import config in a fresh process, then report huggingface_hub's offline setting."""
+        import os
+        import subprocess
+
+        env = {
+            key: value for key, value in os.environ.items()
+            if key not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HOME", "HUGGINGFACE_HUB_CACHE")
+        }
+        env["HF_HUB_CACHE"] = str(cache)
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import config, huggingface_hub.constants as c; print(c.HF_HUB_OFFLINE)"],
+            cwd=self.PROJECT_ROOT, env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_offline_mode_reaches_huggingface_hub_when_cached(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.offline_constant_after_import(self.fake_cache(Path(folder))), "True")
+
+    def test_stays_online_when_model_is_not_downloaded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.offline_constant_after_import(Path(folder)), "False")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ embedded with exactly the same model and options.
 
 from pathlib import Path
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -55,32 +56,79 @@ EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "cpu")
 EMBED_BATCH_SIZE = _int("EMBED_BATCH_SIZE", 16)
 
 
+def hf_hub_cache_dir() -> Path:
+    """The Hugging Face cache folder, resolved the way huggingface_hub does it."""
+
+    hf_home = os.getenv("HF_HOME") or os.path.join(
+        os.getenv("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache")),
+        "huggingface",
+    )
+    cache = (
+        os.getenv("HF_HUB_CACHE")
+        or os.getenv("HUGGINGFACE_HUB_CACHE")
+        or os.path.join(hf_home, "hub")
+    )
+    return Path(os.path.expandvars(os.path.expanduser(cache)))
+
+
+def is_model_cached(model: str = EMBEDDING_MODEL, cache_dir: Path | None = None) -> bool:
+    """
+    True when the model is already on disk: a local folder, or the
+    snapshot that refs/main points to in the Hugging Face cache.
+
+    Reads the files directly instead of importing huggingface_hub, because
+    huggingface_hub reads HF_HUB_OFFLINE only once, when it is imported.
+    """
+
+    if (Path(model) / "config.json").is_file():
+        return True
+
+    repo = (cache_dir or hf_hub_cache_dir()) / f"models--{model.replace('/', '--')}"
+
+    try:
+        commit = (repo / "refs" / "main").read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+
+    return bool(commit) and (repo / "snapshots" / commit / "config.json").is_file()
+
+
 def embedding_kwargs() -> dict:
     """Keyword arguments for langchain_huggingface.HuggingFaceEmbeddings."""
+    model_kwargs = {"device": EMBEDDING_DEVICE}
+    if is_model_cached():
+        model_kwargs["local_files_only"] = True
+
     return {
         "model_name": EMBEDDING_MODEL,
-        "model_kwargs": {"device": EMBEDDING_DEVICE},
+        "model_kwargs": model_kwargs,
         "encode_kwargs": {"normalize_embeddings": True},
     }
 
 
 def use_offline_model_cache() -> None:
     """
-    Skip the ~40 Hugging Face network checks per load when the model
-    is already downloaded. Falls back to online mode on first use.
+    Skip every Hugging Face network call when the model is already
+    downloaded (the file checks on load and transformers' background
+    safetensors-conversion lookup). Stays online on first use, so a fresh
+    cache can still download the model. HF_HUB_OFFLINE set by the user
+    (e.g. HF_HUB_OFFLINE=0) is respected.
     """
-    if os.getenv("HF_HUB_OFFLINE"):
+    if os.getenv("HF_HUB_OFFLINE") or not is_model_cached():
         return
 
-    try:
-        from huggingface_hub import try_to_load_from_cache
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
-        cached = try_to_load_from_cache(EMBEDDING_MODEL, "config.json")
-    except Exception:
-        cached = None
+    # huggingface_hub reads the variable once, at import. If something
+    # imported it before this ran, switch its cached value as well.
+    hub_constants = sys.modules.get("huggingface_hub.constants")
+    if hub_constants is not None:
+        hub_constants.HF_HUB_OFFLINE = True
 
-    if isinstance(cached, str):
-        os.environ["HF_HUB_OFFLINE"] = "1"
+
+# Run at import, before anything imports huggingface_hub.
+use_offline_model_cache()
 
 
 # ============================================================

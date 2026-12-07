@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 import logging
 import re
 import threading
@@ -51,6 +52,13 @@ FOLLOW_UP = re.compile(
     re.IGNORECASE,
 )
 FOLLOW_UP_MAX_WORDS = 12
+
+# Next-step picks running while answers stream (one short LLM call each).
+NEXT_STEP_WORKERS = 8
+
+# Source text shown to the next-step pick when it runs before the answer exists.
+NEXT_STEP_EXCERPT_CHARS = 2000
+NEXT_STEP_EXCERPT_LABEL = "Source excerpts the answer is written from (the answer is still being written)"
 
 
 class KnowledgeBaseUnavailableError(RuntimeError):
@@ -161,7 +169,25 @@ class ConsivaRAG:
             self.next_step_llms = load_llms(timeout=NEXT_STEP_TIMEOUT_SECONDS, max_retries=0, max_tokens=150)
             self.reload_links_if_changed()
 
+        self._next_step_pool = ThreadPoolExecutor(max_workers=NEXT_STEP_WORKERS, thread_name_prefix="next-step")
+
         logger.info("Consiva RAG initialized")
+        self.warmup()
+
+    def warmup(self) -> None:
+        """
+        Pre-warm the embedding model, PyTorch execution engine, and search index
+        at startup so the first user query does not suffer cold start latency.
+        """
+        try:
+            logger.info("Warming up RAG pipeline...")
+            started = time.perf_counter()
+            _ = self.embeddings.embed_query("warmup")
+            if self._index is not None:
+                _ = self.search("warmup")
+            logger.info("RAG pipeline warmed up in %.2f s", time.perf_counter() - started)
+        except Exception:
+            logger.exception("RAG pipeline warmup failed (non-fatal)")
 
     # --------------------------------------------------------
     # INDEX
@@ -397,10 +423,63 @@ class ConsivaRAG:
 
         return self.index.mean_vector([hit["id"] for hit in cited or hits])
 
+    def start_next_step(self, request: dict) -> Future | None:
+        """
+        Start picking the next step for a request from prepare() while its
+        answer streams, so the card is ready when the answer ends instead
+        of about a second later. The pick sees the question and the
+        retrieved chunks the answer is written from. Pass the result to
+        finish_next_step() once the answer is done.
+        """
+
+        if not self.next_step_llms:
+            return None
+
+        # The answer will cite some of these pages; leave them all out, as
+        # the sequential pick leaves out the cited ones (action links stay).
+        retrieved_pages = [{"url": hit["metadata"].get("url", "")} for hit in request["hits"]]
+
+        return self._next_step_pool.submit(
+            self.suggest_next_step,
+            request["question"],
+            None,
+            retrieved_pages,
+            request["query_vector"],
+            request["hits"],
+        )
+
+    def finish_next_step(self, future: Future | None, done: dict) -> dict | None:
+        """
+        The next step started by start_next_step(), checked against the
+        finished answer: a page the answer cites is not offered again
+        (sign-up, contact and other action links still are). Never raises.
+        """
+
+        if future is None:
+            return None
+
+        try:
+            step = future.result(timeout=NEXT_STEP_TIMEOUT_SECONDS + 2)
+        except Exception:
+            logger.exception("Next step failed")
+            return None
+
+        if step is None or self._links is None:
+            return step
+
+        cited = {source.get("url", "").rstrip("/") for source in done.get("sources", [])}
+        page = step["url"].split("?")[0].split("#")[0].rstrip("/")
+
+        if page in cited and self._links.kind_of(step["url"]) != "action":
+            logger.info("Next step dropped: the answer already cites %s", page)
+            return None
+
+        return step
+
     def suggest_next_step(
         self,
         question: str,
-        answer: str,
+        answer: str | None,
         sources: list[dict],
         query_vector: np.ndarray | None = None,
         hits: list[dict] | None = None,
@@ -415,6 +494,9 @@ class ConsivaRAG:
         embedding of the answer text: bge-m3 on a long answer costs about
         1 s on a laptop and far more on a small server CPU, and picks the
         same link in practice.
+
+        answer=None picks before the answer exists (start_next_step): the
+        match uses all hits and the pick reads the top hits' text instead.
         """
 
         if not self.next_step_llms:
@@ -431,7 +513,7 @@ class ConsivaRAG:
             if query_vector is None:
                 query_vector = self.embeddings.embed_query(question)
 
-            answer_vector = self.answer_vector(answer, hits or [])
+            answer_vector = self.answer_vector(answer or "", hits or [])
 
             if answer_vector is None:
                 answer_vector = query_vector
@@ -444,7 +526,13 @@ class ConsivaRAG:
                 min_score=NEXT_STEP_MIN_SCORE,
             )
 
-            step = choose_next_step(question, answer, candidates, self.next_step_llms)
+            if answer is None:
+                excerpts = "\n\n".join(hit["text"] for hit in hits or [])[:NEXT_STEP_EXCERPT_CHARS]
+                step = choose_next_step(
+                    question, excerpts, candidates, self.next_step_llms, answer_label=NEXT_STEP_EXCERPT_LABEL,
+                )
+            else:
+                step = choose_next_step(question, answer, candidates, self.next_step_llms)
 
         except Exception:
             logger.exception("Next step failed")
