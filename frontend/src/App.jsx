@@ -1,6 +1,9 @@
 import ReactMarkdown from 'react-markdown'
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
+// Consiva's own logo. The widget build inlines both images into widget.js.
+import logoUrl from './assets/consiva-logo.png'
+import shieldUrl from './assets/consiva-shield.png'
 
 /*
  * Backend endpoint. Set VITE_API_URL in frontend/.env for a remote API,
@@ -18,6 +21,14 @@ const REQUEST_TIMEOUT_MS = 60000
 
 // Earlier turns sent with each question so follow-ups make sense.
 const HISTORY_MESSAGES = 6
+
+// Shown on the welcome screen; a click asks the question.
+const SUGGESTED_QUESTIONS = [
+  'What is Consiva AI?',
+  'What is the DPDP Act?',
+  'How can Consiva help my business comply?',
+  'What plans and pricing do you offer?',
+]
 
 const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
@@ -189,47 +200,9 @@ function NextStep({ step }) {
   )
 }
 
-/*
- * Inline SVG logo.
- * No image file or external asset required.
- */
-function DiamondLogo() {
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      xmlns="http://www.w3.org/2000/svg"
-      role="img"
-      aria-label="Consiva"
-      className="consiva-diamond-logo"
-    >
-      <defs>
-        <linearGradient id="diamondTop" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#67e8f9" />
-          <stop offset="100%" stopColor="#0284c7" />
-        </linearGradient>
-        <linearGradient id="diamondLeft" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#bae6fd" />
-          <stop offset="100%" stopColor="#38bdf8" />
-        </linearGradient>
-        <linearGradient id="diamondRight" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#2563eb" />
-          <stop offset="100%" stopColor="#1d4ed8" />
-        </linearGradient>
-      </defs>
-
-      <path d="M13 10H25L32 17L39 10H51L61 24L32 59L3 24Z" fill="#0284c7" />
-      <path d="M13 10H25L32 24H3Z" fill="url(#diamondTop)" />
-      <path d="M25 10H39L32 24Z" fill="#e0f2fe" />
-      <path d="M39 10H51L61 24H32Z" fill="#38bdf8" />
-      <path d="M3 24H32L22 42Z" fill="url(#diamondLeft)" />
-      <path d="M32 24H61L42 42Z" fill="url(#diamondRight)" />
-      <path d="M22 42L32 24L42 42L32 59Z" fill="#1e40af" />
-      <path d="M3 24H32L22 42Z" fill="#7dd3fc" />
-      <path d="M32 24H61L42 42Z" fill="#2563eb" />
-      <path d="M22 42L32 24L32 59Z" fill="#38bdf8" />
-      <path d="M32 24L42 42L32 59Z" fill="#1d4ed8" />
-    </svg>
-  )
+/* The Consiva shield, for the launcher button. */
+function ShieldLogo() {
+  return <img src={shieldUrl} alt="" className="consiva-shield" draggable="false" />
 }
 
 function App({ apiUrl = DEFAULT_API_URL }) {
@@ -247,8 +220,9 @@ function App({ apiUrl = DEFAULT_API_URL }) {
     })
   }, [messages, isThinking])
 
-  const sendMessage = async () => {
-    const question = input.trim()
+  // asked: a suggested question; otherwise what the visitor typed.
+  const sendMessage = async (asked = input) => {
+    const question = asked.trim()
 
     if (!question || isAnswering) return
 
@@ -378,28 +352,29 @@ function App({ apiUrl = DEFAULT_API_URL }) {
 
           <header className="chat-header">
             <div className="assistant-info">
-              <div className="assistant-avatar">
-                <DiamondLogo />
-              </div>
-
-              <div className="assistant-details">
-                <h3>AI Assistant</h3>
-
-                <div className="online-status">
-                  <span className="online-dot" />
-                  <span>Online</span>
-                </div>
-              </div>
+              <img
+                src={logoUrl}
+                alt="Consiva.ai"
+                className="brand-logo"
+                draggable="false"
+              />
             </div>
 
-            <button
-              type="button"
-              className="header-close"
-              onClick={() => setIsOpen(false)}
-              aria-label="Close chat"
-            >
-              ×
-            </button>
+            <div className="header-actions">
+              <div className="online-status">
+                <span className="online-dot" />
+                <span>Online</span>
+              </div>
+
+              <button
+                type="button"
+                className="header-close"
+                onClick={() => setIsOpen(false)}
+                aria-label="Close chat"
+              >
+                ×
+              </button>
+            </div>
           </header>
 
           <main className="chat-body">
@@ -413,6 +388,24 @@ function App({ apiUrl = DEFAULT_API_URL }) {
                   <p>
                     👋 Hi! How can I help you with Consiva today?
                   </p>
+                </div>
+
+                <div className="suggested-questions">
+                  <div className="suggested-label">
+                    Common questions
+                  </div>
+
+                  {SUGGESTED_QUESTIONS.map((question) => (
+                    <button
+                      key={question}
+                      type="button"
+                      className="suggested-question"
+                      onClick={() => sendMessage(question)}
+                      disabled={isAnswering}
+                    >
+                      {question}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -471,7 +464,7 @@ function App({ apiUrl = DEFAULT_API_URL }) {
               <button
                 type="button"
                 className="send-button"
-                onClick={sendMessage}
+                onClick={() => sendMessage()}
                 disabled={!input.trim() || isAnswering}
                 aria-label="Send message"
               >
@@ -499,7 +492,7 @@ function App({ apiUrl = DEFAULT_API_URL }) {
         }
       >
         <span className="launcher-icon">
-          <DiamondLogo />
+          <ShieldLogo />
         </span>
       </button>
     </>

@@ -161,64 +161,28 @@
 }
 
 
-/* Avatar */
+/* Consiva logo: shield, wordmark and tagline on the dark header. */
 
-.assistant-avatar {
-  width: 38px;
-  height: 38px;
+.brand-logo {
+  display: block;
 
-  flex-shrink: 0;
+  height: 40px;
+  width: auto;
 
+  user-select: none;
+}
+
+
+/* Online status and close button, right of the logo */
+
+.header-actions {
   display: flex;
 
   align-items: center;
 
-  justify-content: flex-start;
+  gap: 10px;
 
-  overflow: hidden;
-
-  border-radius: 11px;
-
-  background:
-    linear-gradient(
-      135deg,
-      #4f46e5,
-      #2563eb
-    );
-
-  color: white;
-
-  box-shadow:
-    0 0 20px
-    rgba(37, 99, 235, 0.35);
-}
-
-.assistant-avatar img {
-  height: 34px;
-  width: auto;
-  max-width: none;
   flex-shrink: 0;
-  display: block;
-  transform: translateX(-2px);
-}
-
-
-/* Details */
-
-.assistant-details {
-  min-width: 0;
-}
-
-.assistant-details h3 {
-  margin: 0;
-
-  color: #ffffff;
-
-  font-size: 14px;
-
-  font-weight: 600;
-
-  line-height: 1.2;
 }
 
 
@@ -233,7 +197,16 @@
 
   gap: 6px;
 
-  margin-top: 5px;
+  padding: 4px 9px;
+
+  border:
+    1px solid
+    rgba(34, 197, 94, 0.18);
+
+  border-radius: 999px;
+
+  background:
+    rgba(34, 197, 94, 0.06);
 
   color: #64748b;
 
@@ -376,6 +349,92 @@
   font-weight: 600;
 
   letter-spacing: 0.12em;
+}
+
+
+/* =========================================
+   SUGGESTED QUESTIONS
+   ========================================= */
+
+.suggested-questions {
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: flex-start;
+
+  gap: 7px;
+
+  margin-top: 16px;
+}
+
+.suggested-label {
+  margin-bottom: 2px;
+
+  color: #475569;
+
+  font-size: 9px;
+
+  font-weight: 600;
+
+  letter-spacing: 0.12em;
+
+  text-transform: uppercase;
+}
+
+.suggested-question {
+  max-width: 100%;
+
+  padding: 8px 13px;
+
+  border:
+    1px solid
+    rgba(99, 102, 241, 0.35);
+
+  border-radius: 999px;
+
+  background:
+    rgba(79, 70, 229, 0.08);
+
+  color: #c7d2fe;
+
+  font: inherit;
+
+  font-size: 12.5px;
+
+  line-height: 1.35;
+
+  text-align: left;
+
+  cursor: pointer;
+
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+}
+
+.suggested-question:hover:not(:disabled) {
+  border-color: rgba(129, 140, 248, 0.75);
+
+  background: rgba(79, 70, 229, 0.2);
+
+  color: #ffffff;
+
+  transform: translateX(2px);
+}
+
+.suggested-question:focus-visible {
+  outline: 2px solid #818cf8;
+
+  outline-offset: 2px;
+}
+
+.suggested-question:disabled {
+  opacity: 0.5;
+
+  cursor: default;
 }
 
 
@@ -762,11 +821,12 @@
   border-radius: 17px;
 
   background:
-    linear-gradient(
-      135deg,
-      #4f46e5,
-      #2563eb
-    );
+    radial-gradient(
+      circle at 50% 35%,
+      rgba(79, 70, 229, 0.35),
+      transparent 70%
+    ),
+    #0b1120;
 
   color: #ffffff;
 
@@ -804,27 +864,28 @@
 }
 
 .launcher-icon {
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
 
   display: flex;
 
   align-items: center;
 
-  justify-content: flex-start;
-
-  overflow: hidden;
-
-  border-radius: 10px;
+  justify-content: center;
 }
 
-.launcher-icon img {
-  height: 42px;
-  width: auto;
-  max-width: none;
-  flex-shrink: 0;
+.consiva-shield {
   display: block;
-  transform: translateX(-2px);
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+
+  user-select: none;
+
+  filter:
+    drop-shadow(0 2px 6px rgba(79, 70, 229, 0.45));
 }
 
 
@@ -927,6 +988,10 @@
   .chat-body {
     padding:
       20px 16px;
+  }
+
+  .brand-logo {
+    height: 34px;
   }
 }
 
