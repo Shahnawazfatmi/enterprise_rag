@@ -435,52 +435,35 @@ class ConsivaRAG:
         if not self.next_step_llms:
             return None
 
-        # The answer will cite some of these pages; leave them all out, as
-        # the sequential pick leaves out the cited ones (action links stay).
-        retrieved_pages = [{"url": hit["metadata"].get("url", "")} for hit in request["hits"]]
-
         return self._next_step_pool.submit(
             self.suggest_next_step,
             request["question"],
             None,
-            retrieved_pages,
             request["query_vector"],
             request["hits"],
         )
 
-    def finish_next_step(self, future: Future | None, done: dict) -> dict | None:
+    def finish_next_step(self, future: Future | None) -> dict | None:
         """
-        The next step started by start_next_step(), checked against the
-        finished answer: a page the answer cites is not offered again
-        (sign-up, contact and other action links still are). Never raises.
+        The next step started by start_next_step(), once the answer is
+        done. A card links only to sign-up, contact, the website check or a
+        DPDP law page, which stay useful when the answer cites them, so the
+        answer's sources do not change it. Never raises.
         """
 
         if future is None:
             return None
 
         try:
-            step = future.result(timeout=NEXT_STEP_TIMEOUT_SECONDS + 2)
+            return future.result(timeout=NEXT_STEP_TIMEOUT_SECONDS + 2)
         except Exception:
             logger.exception("Next step failed")
             return None
-
-        if step is None or self._links is None:
-            return step
-
-        cited = {source.get("url", "").rstrip("/") for source in done.get("sources", [])}
-        page = step["url"].split("?")[0].split("#")[0].rstrip("/")
-
-        if page in cited and self._links.kind_of(step["url"]) != "action":
-            logger.info("Next step dropped: the answer already cites %s", page)
-            return None
-
-        return step
 
     def suggest_next_step(
         self,
         question: str,
         answer: str | None,
-        sources: list[dict],
         query_vector: np.ndarray | None = None,
         hits: list[dict] | None = None,
     ) -> dict | None:
@@ -521,7 +504,6 @@ class ConsivaRAG:
             candidates = self._links.shortlist(
                 question_vector=query_vector,
                 answer_vector=answer_vector,
-                exclude_urls={source.get("url", "").rstrip("/") for source in sources},
                 limit=NEXT_STEP_CANDIDATES,
                 min_score=NEXT_STEP_MIN_SCORE,
             )

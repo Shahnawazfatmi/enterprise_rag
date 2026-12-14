@@ -181,7 +181,7 @@ def ask_question_stream(payload: QuestionRequest, request: Request):
 
             # Greetings need no next step; "not found" may (talk to the team).
             if result["query_type"] == "not_found":
-                step = rag.suggest_next_step(payload.question, result["answer"], [])
+                step = rag.suggest_next_step(payload.question, result["answer"])
                 if step:
                     yield sse("next_step", step)
             return
@@ -211,7 +211,7 @@ def ask_question_stream(payload: QuestionRequest, request: Request):
                 next_step.cancel()
 
         if done:
-            step = rag.finish_next_step(next_step, done)
+            step = rag.finish_next_step(next_step)
             if step:
                 yield sse("next_step", step)
 

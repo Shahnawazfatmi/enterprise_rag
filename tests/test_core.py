@@ -410,16 +410,34 @@ class NextStepTests(unittest.TestCase):
             {"url": "https://consiva.ai/pricing", "kind": "product", "label": "Pricing", "text": "plans"},
             {"url": "https://app.consiva.ai/register?plan=free", "kind": "action", "label": "Sign up", "text": "start"},
             {"url": "https://consiva.ai/blog/x", "kind": "blog", "label": "Blog", "text": "other"},
+            {"url": "https://app.consiva.ai/register?plan=basic", "kind": "action", "label": "Basic", "text": "basic"},
+            {"url": "https://consiva.ai/dpdp/penalties-and-enforcement", "kind": "guide", "label": "Penalties", "text": "law"},
+            {"url": "https://consiva.ai/dpdp/dpdp-rules-2025", "kind": "guide", "label": "Rules", "text": "law"},
+            {"url": "https://consiva.ai/dpdp/data-principal-rights-and-duties", "kind": "guide", "label": "Rights", "text": "law"},
         ]
-        vectors = np.array([[1, 0, 0], [0.8, 0.6, 0], [0, 0, 1]], dtype=np.float32)
+        vectors = np.array([
+            [1, 0, 0], [0.8, 0.6, 0], [0, 0, 1], [0.9, 0.44, 0],
+            [0.95, 0.31, 0], [0.9, 0.44, 0], [0.85, 0.53, 0],
+        ], dtype=np.float32)
         self.catalog = LinkCatalog(records, vectors)
 
-    def shortlist(self, exclude=(), limit=1, min_score=0.3):
+    def shortlist(self, limit=4, min_score=0.3):
         vector = np.array([1, 0, 0], dtype=np.float32)
-        return [c["url"] for c in self.catalog.shortlist(vector, vector, set(exclude), limit, min_score)]
+        return [c["url"] for c in self.catalog.shortlist(vector, vector, limit, min_score)]
+
+    def test_cards_offer_only_actions_and_the_closest_law_pages(self):
+        # No product, blog or basic-plan link, and at most two law pages, closest first.
+        self.assertEqual(self.shortlist(), [
+            "https://consiva.ai/dpdp/penalties-and-enforcement",
+            "https://consiva.ai/dpdp/dpdp-rules-2025",
+            "https://app.consiva.ai/register?plan=free",
+        ])
 
     def test_relevant_actions_are_always_offered(self):
-        self.assertEqual(self.shortlist(limit=1), ["https://consiva.ai/pricing", "https://app.consiva.ai/register?plan=free"])
+        self.assertIn("https://app.consiva.ai/register?plan=free", self.shortlist(limit=1))
+
+    def test_weak_links_are_dropped(self):
+        self.assertEqual(self.shortlist(min_score=0.9), ["https://consiva.ai/dpdp/penalties-and-enforcement"])
 
     def test_sign_up_links_are_marked_as_chatbot(self):
         from app.next_step import with_utm
@@ -427,14 +445,6 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(with_utm("https://app.consiva.ai/register?plan=free"),
                          "https://app.consiva.ai/register?plan=free&utm_source=chatbot&ga_consent=0&ads_consent=0")
         self.assertEqual(with_utm("https://consiva.ai/contact"), "https://consiva.ai/contact?utm_source=chatbot")
-
-    def test_cited_pages_and_weak_links_are_dropped(self):
-        urls = self.shortlist(exclude={"https://consiva.ai/pricing"}, limit=3)
-        self.assertEqual(urls, ["https://app.consiva.ai/register?plan=free"])
-
-    def test_cited_action_links_are_still_offered(self):
-        urls = self.shortlist(exclude={"https://app.consiva.ai/register?plan=free"}, limit=3)
-        self.assertIn("https://app.consiva.ai/register?plan=free", urls)
 
     def test_pick_uses_the_catalog_url(self):
         from types import SimpleNamespace
@@ -447,68 +457,60 @@ class NextStepTests(unittest.TestCase):
                 return choice
             return SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=invoke))
 
-        candidates = [{"url": "https://consiva.ai/contact", "kind": "action", "label": "Contact", "text": "demo"}]
-        pick = NextStepChoice(option=1, question="Do you want to book a demo?", button="Book a demo")
+        candidates = [
+            {"url": "https://app.consiva.ai/register?plan=free", "kind": "action", "label": "Sign up", "text": "start"},
+            {"url": "https://consiva.ai/contact", "kind": "action", "label": "Contact", "text": "demo"},
+            {"url": "https://consiva.ai/", "kind": "action", "label": "Check", "text": "scan"},
+        ]
+        pick = NextStepChoice(option="consiva.ai/contact", question="Do you want to book a demo?", button="Book a demo")
 
         step = choose_next_step("q", "a", candidates, [("down", llm(error=RuntimeError("x"))), ("ok", llm(pick))])
         self.assertTrue(step["url"].startswith("https://consiva.ai/contact"))
         self.assertIn("utm_source=chatbot", step["url"])
         self.assertEqual(step["label"], "Book a demo")
 
-        none = NextStepChoice(option=0, question="", button="")
-        self.assertIsNone(choose_next_step("q", "a", candidates, [("ok", llm(none))]))
-        self.assertIsNone(choose_next_step("q", "a", candidates, [("ok", llm(NextStepChoice(option=5, question="x", button="y")))]))
+        # The link is matched as written in the list, with or without scheme or trailing slash.
+        for option in ("https://consiva.ai/", "consiva.ai", "`consiva.ai/`"):
+            check = NextStepChoice(option=option, question="Check your site?", button="Check my site")
+            self.assertTrue(choose_next_step("q", "a", candidates, [("ok", llm(check))])["url"].startswith("https://consiva.ai/?"))
+
+        # "none", or a link the list does not hold, means no card.
+        for option in ("none", "consiva.ai/blog/x", "2"):
+            choice = NextStepChoice(option=option, question="x?", button="y")
+            self.assertIsNone(choose_next_step("q", "a", candidates, [("ok", llm(choice))]))
+
+    def test_pick_message_names_options_by_link(self):
+        from app.next_step import pick_message
+
+        candidates = [{"url": "https://app.consiva.ai/register?plan=free", "kind": "action", "label": "L", "text": "t"}]
+        self.assertIn("- app.consiva.ai/register?plan=free  [action] L: t", pick_message("Q", "A", candidates))
+        self.assertIn("Assistant answer:\nA", pick_message("Q", "A", candidates))
+        self.assertIn("Source excerpts:\nS", pick_message("Q", "S", candidates, "Source excerpts"))
 
 
 class ParallelNextStepTests(unittest.TestCase):
-    """The next step is picked while the answer streams, then checked against the finished answer."""
+    """The next step is picked while the answer streams and shown once the answer is done."""
 
     def setUp(self):
-        from concurrent.futures import Future
-        from app.next_step import LinkCatalog
         from app.rag import ConsivaRAG
 
-        records = [
-            {"url": "https://consiva.ai/blog/x", "kind": "blog", "label": "Guide", "text": "guide"},
-            {"url": "https://consiva.ai/contact", "kind": "action", "label": "Contact", "text": "demo"},
-        ]
         self.rag = ConsivaRAG.__new__(ConsivaRAG)  # no model, no LLM
-        self.rag._links = LinkCatalog(records, np.eye(2, dtype=np.float32))
 
-        def ready(step):
-            future = Future()
-            future.set_result(step)
-            return future
+    def test_finished_pick_is_shown(self):
+        from concurrent.futures import Future
 
-        self.ready = ready
-
-    def finish(self, url, cited):
-        step = {"question": "q?", "label": "Open", "url": url}
-        return self.rag.finish_next_step(self.ready(step), {"sources": [{"url": u} for u in cited]})
-
-    def test_cited_page_is_not_offered_again(self):
-        self.assertIsNone(self.finish("https://consiva.ai/blog/x?utm_source=chatbot", ["https://consiva.ai/blog/x/"]))
-
-    def test_uncited_page_is_offered(self):
-        self.assertIsNotNone(self.finish("https://consiva.ai/blog/x?utm_source=chatbot", ["https://consiva.ai/pricing"]))
-
-    def test_cited_action_link_is_still_offered(self):
-        self.assertIsNotNone(self.finish("https://consiva.ai/contact?utm_source=chatbot", ["https://consiva.ai/contact"]))
+        step = {"question": "q?", "label": "Open", "url": "https://consiva.ai/dpdp/penalties-and-enforcement?utm_source=chatbot"}
+        ready = Future()
+        ready.set_result(step)
+        self.assertEqual(self.rag.finish_next_step(ready), step)
 
     def test_failed_or_missing_pick_means_no_card(self):
         from concurrent.futures import Future
 
         failed = Future()
         failed.set_exception(RuntimeError("timeout"))
-        self.assertIsNone(self.rag.finish_next_step(failed, {"sources": []}))
-        self.assertIsNone(self.rag.finish_next_step(None, {"sources": []}))
-
-    def test_pick_message_labels_excerpts(self):
-        from app.next_step import pick_message
-
-        candidates = [{"url": "u", "kind": "blog", "label": "L", "text": "t"}]
-        self.assertIn("Assistant answer:\nA", pick_message("Q", "A", candidates))
-        self.assertIn("Source excerpts:\nS", pick_message("Q", "S", candidates, "Source excerpts"))
+        self.assertIsNone(self.rag.finish_next_step(failed))
+        self.assertIsNone(self.rag.finish_next_step(None))
 
 
 class OfflineModelCacheTests(unittest.TestCase):
